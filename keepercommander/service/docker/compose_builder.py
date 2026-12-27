@@ -25,6 +25,29 @@ TAILSCALE_CERT_DOMAIN_PLACEHOLDER = '$${TS_CERT_DOMAIN}'
 TAILSCALE_SERVE_CONFIG_NAME = 'tailscale-serve-config'
 TAILSCALE_SERVE_CONFIG_PATH = '/etc/tailscale/serve.json'
 
+INTEGRATION_MARKER_ENV_KEYS = frozenset({
+    'COMMANDER_RECORD',
+    'TERRAFORM_RECORD',
+    'KEEPER_TERRAFORM',
+    'SERVICENOW_RECORD',
+    'SERVICENOW_SERVICE_TYPE',
+    'SLACK_RECORD',
+    'TEAMS_RECORD',
+    'GCHAT_RECORD',
+    'SAILPOINT_RECORD',
+    'ZOOM_RECORD',
+})
+
+
+def validate_integration_marker_environment(environment: Dict[str, Any]) -> None:
+    """Fail closed when any declared integration marker env var is empty or whitespace-only."""
+    for key, value in (environment or {}).items():
+        if key in INTEGRATION_MARKER_ENV_KEYS or key.endswith('_RECORD'):
+            if value is None or not str(value).strip():
+                raise ValueError(
+                    f'Integration marker environment variable {key} must be non-empty'
+                )
+
 
 def write_compose_file(compose_file: str, yaml_content: str) -> None:
     """Write a generated docker-compose.yml readable only by its owner: it holds the KSM config
@@ -93,6 +116,7 @@ class DockerComposeBuilder:
             'restart': 'unless-stopped'
         }
 
+        validate_integration_marker_environment(self.commander_environment)
         commander_environment = dict(self.commander_environment)
         commander_environment[DockerSetupConstants.LOGIN_MODE_ENV] = (
             DockerLoginMode.OIDC.value

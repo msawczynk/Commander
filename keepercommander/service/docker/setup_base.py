@@ -131,6 +131,7 @@ class DockerSetupBase:
         compose_services=None,
         commander_service_name='commander',
         integration_service_name=None,
+        required_commander_env_keys=(),
     ):
         """Generate a projected-token manifest for any Docker setup command."""
         if (
@@ -180,6 +181,7 @@ class DockerSetupBase:
             compose_services=compose_services,
             commander_service_name=commander_service_name,
             integration_service_name=integration_service_name,
+            required_commander_env_keys=required_commander_env_keys,
         )
         manifest = builder.build()
         secret_paths = self._write_ksm_secret_files(setup_result, builder.secret_values)

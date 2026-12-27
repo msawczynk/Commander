@@ -60,6 +60,12 @@ class SailPointAppSetupCommand(IntegrationSetupCommand):
     def get_record_env_key(self) -> str:
         return SAILPOINT_RECORD_ENV
 
+    def has_integration_sidecar(self) -> bool:
+        return False
+
+    def get_required_commander_environment_keys(self) -> tuple:
+        return (DOCKER_RECORD_ENV, self.get_record_env_key())
+
     def get_service_commands(self) -> str:
         return SailPointCommandPolicy.default_allowlist()
 
@@ -181,6 +187,23 @@ class SailPointAppSetupCommand(IntegrationSetupCommand):
             ] + [vault.TypedField.new_field('text', payload, PENDING_ENTITLEMENTS_FIELD)]
         super()._update_record_custom_fields(params, record_uid, custom_fields)
 
+    def _build_docker_compose_builder(
+        self, setup_result, service_config, record_uid, config=None
+    ) -> DockerComposeBuilder:
+        """Commander-only builder: COMMANDER_RECORD + SAILPOINT_RECORD (no SailPoint app container)."""
+        cfg = asdict(service_config)
+        cfg['commands'] = self.sanitize_service_commands(cfg.get('commands') or '')
+        return DockerComposeBuilder(
+            setup_result,
+            cfg,
+            commander_service_name=self.get_commander_service_name(),
+            commander_container_name=self.get_commander_container_name(),
+            commander_environment={
+                DOCKER_RECORD_ENV: setup_result.record_uid,
+                self.get_record_env_key(): record_uid,
+            },
+        )
+
     def _update_docker_compose(self, setup_result, service_config, record_uid, config=None):
         """Commander-only compose: COMMANDER_RECORD + SAILPOINT_RECORD (no SailPoint app container)."""
         compose_file = os.path.join(os.getcwd(), 'docker-compose.yml')
@@ -192,17 +215,8 @@ class SailPointAppSetupCommand(IntegrationSetupCommand):
 
         try:
             self._write_ksm_secret_files(setup_result)
-            cfg = asdict(service_config)
-            cfg['commands'] = self.sanitize_service_commands(cfg.get('commands') or '')
-            builder = DockerComposeBuilder(
-                setup_result,
-                cfg,
-                commander_service_name=self.get_commander_service_name(),
-                commander_container_name=self.get_commander_container_name(),
-                commander_environment={
-                    DOCKER_RECORD_ENV: setup_result.record_uid,
-                    self.get_record_env_key(): record_uid,
-                },
+            builder = self._build_docker_compose_builder(
+                setup_result, service_config, record_uid, config
             )
             self._write_private_file(compose_file, builder.build())
             DockerSetupPrinter.print_success(

@@ -106,6 +106,14 @@ class IntegrationSetupCommand(Command, DockerSetupBase, ABC):
     def get_record_env_key(self) -> str:
         return f'{self.get_integration_name().upper()}_RECORD'
 
+    def has_integration_sidecar(self) -> bool:
+        """Return whether this integration deploys a separate sidecar container."""
+        return True
+
+    def get_required_commander_environment_keys(self) -> tuple:
+        """Return integration marker env keys that must be non-empty in generated manifests."""
+        return (self.get_record_env_key(),)
+
     def get_integration_service_ports(self, config) -> List[str]:
         """Return host:container port mappings for the integration container. Override if needed."""
         return []
@@ -288,7 +296,10 @@ class IntegrationSetupCommand(Command, DockerSetupBase, ABC):
                 params.server,
                 compose_services=compose_services,
                 commander_service_name=self.get_commander_service_name(),
-                integration_service_name=self.get_docker_service_name(),
+                integration_service_name=(
+                    self.get_docker_service_name() if self.has_integration_sidecar() else None
+                ),
+                required_commander_env_keys=self.get_required_commander_environment_keys(),
             )
 
         self._move_mounted_oidc_token(federated_options, command_name)

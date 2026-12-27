@@ -19,7 +19,10 @@ from typing import Dict, Optional, Tuple
 
 import yaml
 
-from .compose_builder import DockerComposeBuilder
+from .compose_builder import (
+    DockerComposeBuilder,
+    validate_integration_marker_environment,
+)
 from .models import DockerLoginMode, DockerSetupConstants, OidcTokenSource
 
 
@@ -101,6 +104,7 @@ class KubernetesManifestBuilder:
         compose_services: Optional[Dict] = None,
         commander_service_name: str = 'commander',
         integration_service_name: Optional[str] = None,
+        required_commander_env_keys: Tuple[str, ...] = (),
     ):
         self.setup_result = setup_result
         self.config = config
@@ -110,6 +114,7 @@ class KubernetesManifestBuilder:
         self.compose_services = compose_services
         self.commander_service_name = commander_service_name
         self.integration_service_name = integration_service_name
+        self.required_commander_env_keys = tuple(required_commander_env_keys or ())
         self.secret_name = (
             f'{integration_service_name}-ksm-bootstrap'
             if integration_service_name
@@ -130,8 +135,22 @@ class KubernetesManifestBuilder:
             ).build_dict()['services']
 
         commander_service = compose_services[self.commander_service_name]
+        validate_integration_marker_environment(
+            commander_service.get('environment') or {}
+        )
         command = commander_service['command']
         args = self._command_args(command)
+        commander_env = self._environment(commander_service)
+        env_values = {
+            item['name']: item.get('value')
+            for item in commander_env
+            if 'value' in item
+        }
+        for key in self.required_commander_env_keys:
+            if not (env_values.get(key) or '').strip():
+                raise ValueError(
+                    f'Required integration marker environment variable {key} is missing or empty'
+                )
         port = self.config['port']
         name = self.commander_service_name
         labels = {'app': name}
@@ -165,7 +184,7 @@ class KubernetesManifestBuilder:
                                     APPLICATION_RESOURCE_LIMITS,
                                 ),
                                 'args': args,
-                                'env': self._environment(commander_service),
+                                'env': commander_env,
                                 'ports': [{
                                     'name': 'http',
                                     'containerPort': port,

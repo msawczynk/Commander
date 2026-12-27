@@ -22,7 +22,7 @@ from ...display import bcolors
 from ..config.config_validation import ConfigValidator, ValidationError
 from ..docker import (
     DockerLoginMode, DockerSetupBase, DockerSetupConstants, DockerSetupPrinter,
-    SetupResult, ServiceConfig, DockerComposeBuilder
+    OidcTokenSource, SetupResult, ServiceConfig, DockerComposeBuilder
 )
 
 
@@ -113,12 +113,24 @@ class ServiceDockerSetupCommand(Command, DockerSetupBase):
         service_config = self.get_service_configuration(params)
 
         self.generate_and_save_docker_compose(setup_result, service_config)
+        compose_services = None
+        if (
+            setup_result.login_mode is DockerLoginMode.OIDC
+            and setup_result.oidc_token_source is OidcTokenSource.RUNTIME_MOUNT
+            and federated_options
+            and federated_options.generate_kubernetes_manifest
+        ):
+            compose_services = self._build_docker_compose_builder(
+                setup_result, service_config
+            ).build_dict()['services']
         kubernetes_setup = self._generate_kubernetes_manifest_if_requested(
             setup_result,
             service_config,
             federated_options,
             params.server,
+            compose_services=compose_services,
             commander_service_name=self.get_commander_service_name(),
+            required_commander_env_keys=self.get_required_commander_environment_keys(),
         )
         self._move_mounted_oidc_token(federated_options, command_name)
         DockerSetupPrinter.print_completion("Service Mode Configuration Complete!")
@@ -190,10 +202,24 @@ class ServiceDockerSetupCommand(Command, DockerSetupBase):
         """Return the Compose container name for Commander."""
         return 'keeper-service'
 
+    def get_required_commander_environment_keys(self) -> tuple:
+        """Return integration marker env keys that must be non-empty in generated manifests."""
+        return ()
+
+    def _build_docker_compose_builder(
+        self, setup_result: SetupResult, config: ServiceConfig
+    ) -> DockerComposeBuilder:
+        """Build the DockerComposeBuilder shared by Compose and Kubernetes output."""
+        return DockerComposeBuilder(
+            setup_result,
+            asdict(config),
+            commander_service_name=self.get_commander_service_name(),
+            commander_container_name=self.get_commander_container_name(),
+        )
+
     def generate_docker_compose_yaml(self, setup_result: SetupResult, config: ServiceConfig) -> str:
         """Generate docker-compose.yml content for Commander service"""
-        builder = DockerComposeBuilder(setup_result, asdict(config))
-        return builder.build()
+        return self._build_docker_compose_builder(setup_result, config).build()
 
     def generate_and_save_docker_compose(self, setup_result: SetupResult, config: ServiceConfig) -> str:
         """Generate and save docker-compose.yml file"""

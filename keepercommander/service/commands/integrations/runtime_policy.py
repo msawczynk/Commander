@@ -23,7 +23,17 @@ def apply_runtime_command_policy(args) -> None:
         return
 
     sanitizers = _integration_sanitizers()
-    matched = [env_key for env_key in sanitizers if (os.environ.get(env_key) or '').strip()]
+    present = [env_key for env_key in sanitizers if env_key in os.environ]
+    empty_markers = [
+        env_key for env_key in present if not (os.environ.get(env_key) or '').strip()
+    ]
+    if empty_markers:
+        raise ValidationError(
+            f'Integration marker env var(s) are set but empty or whitespace-only '
+            f'({", ".join(empty_markers)}); set a valid value or unset them before '
+            f'starting the service.'
+        )
+    matched = list(present)
     # The ServiceNow type marker also activates the policy for manually started
     # containers that have the service type set but lack the record UID marker.
     # Generated Compose files set both markers, which still means one integration.

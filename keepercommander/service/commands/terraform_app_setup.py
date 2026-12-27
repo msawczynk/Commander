@@ -137,15 +137,19 @@ class TerraformAppSetupCommand(ServiceDockerSetupCommand):
     def _get_queue_config(self) -> bool:
         return True
 
-    def generate_docker_compose_yaml(self, setup_result: SetupResult, config: DockerServiceConfig) -> str:
-        builder = DockerComposeBuilder(
+    def get_required_commander_environment_keys(self) -> tuple:
+        return (TERRAFORM_DOCKER_ENV,)
+
+    def _build_docker_compose_builder(
+        self, setup_result: SetupResult, config: DockerServiceConfig
+    ) -> DockerComposeBuilder:
+        return DockerComposeBuilder(
             setup_result,
             asdict(config),
             commander_service_name=TerraformSetupConstants.COMMANDER_SERVICE_NAME,
             commander_container_name=TerraformSetupConstants.COMMANDER_CONTAINER_NAME,
             commander_environment={TERRAFORM_DOCKER_ENV: setup_result.record_uid},
         )
-        return builder.build()
 
     def _print_next_steps(self, config: DockerServiceConfig, config_path: str,
                           setup_result: SetupResult = None,

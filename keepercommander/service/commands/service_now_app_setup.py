@@ -220,9 +220,15 @@ class ServiceNowAppSetupCommand(ServiceDockerSetupCommand):
             token_expiration=security_config['token_expiration'],
         )
 
-    def generate_docker_compose_yaml(
+    def get_required_commander_environment_keys(self) -> tuple:
+        return (
+            ServiceNowSetupConstants.SERVICENOW_RECORD_ENV,
+            ServiceNowSetupConstants.SERVICENOW_SERVICE_TYPE_ENV,
+        )
+
+    def _build_docker_compose_builder(
         self, setup_result: SetupResult, config: DockerServiceConfig
-    ) -> str:
+    ) -> DockerComposeBuilder:
         # Default to Workflow when called with an older/general ServiceConfig.
         service_type = getattr(
             config, 'service_type', ServiceNowSetupConstants.SERVICE_TYPE_WORKFLOW
@@ -234,7 +240,7 @@ class ServiceNowAppSetupCommand(ServiceDockerSetupCommand):
 
         docker_config = asdict(config)
         docker_config.pop('service_type', None)
-        builder = DockerComposeBuilder(
+        return DockerComposeBuilder(
             setup_result,
             docker_config,
             commander_service_name=ServiceNowSetupConstants.COMMANDER_SERVICE_NAME,
@@ -244,7 +250,6 @@ class ServiceNowAppSetupCommand(ServiceDockerSetupCommand):
                 ServiceNowSetupConstants.SERVICENOW_SERVICE_TYPE_ENV: service_type,
             },
         )
-        return builder.build()
 
     def _print_next_steps(self, config: DockerServiceConfig, config_path: str,
                           setup_result: SetupResult = None,
