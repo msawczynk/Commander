@@ -23,6 +23,46 @@ from .proto import record_pb2
 from .security_audit import attach_security_data
 
 
+def _require_single_record_status(rs, record_uid_bytes, action):
+    # type: (record_pb2.RecordsModifyResponse, bytes, str) -> None
+    records = list(rs.records) if rs is not None else []
+    if len(records) != 1 or records[0].record_uid != record_uid_bytes:
+        record_uid = utils.base64_url_encode(record_uid_bytes)
+        raise KeeperApiError(
+            'invalid_response',
+            f'Unexpected response status entries for {action} of record "{record_uid}"'
+            f' (received {len(records)}).'
+        )
+    rs_status = records[0]
+    if rs_status.status != record_pb2.RS_SUCCESS:
+        try:
+            status_name = record_pb2.RecordModifyResult.Name(rs_status.status)
+        except ValueError:
+            status_name = str(rs_status.status)
+        raise KeeperApiError(status_name, rs_status.message)
+
+
+def _require_single_json_record_status(rs, record_uid, action):
+    # type: (dict, str, str) -> None
+    statuses = rs.get('update_records') if isinstance(rs, dict) else None
+    if not isinstance(statuses, list) or len(statuses) != 1:
+        count = len(statuses) if isinstance(statuses, list) else 0
+        raise KeeperApiError(
+            'invalid_response',
+            f'Unexpected response status entries for {action} of record "{record_uid}"'
+            f' (received {count}).'
+        )
+    status = statuses[0]
+    if not isinstance(status, dict) or status.get('record_uid') != record_uid:
+        raise KeeperApiError(
+            'invalid_response',
+            f'Unexpected response status entry for {action} of record "{record_uid}".'
+        )
+    record_status = status.get('status')
+    if record_status != 'success':
+        raise KeeperApiError(record_status or 'invalid_response', status.get('message', ''))
+
+
 def add_record_to_folder(params, record, folder_uid=None, pb_only:bool=False):
     # type: (KeeperParams, vault.KeeperRecord, Optional[str], Optional[bool]) -> Optional[Union[record_pb2.RecordUpdate, record_pb2.RecordAdd]]
     if not record.record_uid:
@@ -126,10 +166,7 @@ def add_record_to_folder(params, record, folder_uid=None, pb_only:bool=False):
         rq = get_records_add_request(params)
         rq.records.append(add_record)
         rs = api.communicate_rest(params, rq, 'vault/records_add', rs_type=record_pb2.RecordsModifyResponse)
-        record_rs = next((x for x in rs.records if utils.base64_url_encode(x.record_uid) == record.record_uid), None)
-        if record_rs:
-            if record_rs.status != record_pb2.RS_SUCCESS:
-                raise KeeperApiError(record_pb2.RecordModifyResult.Name(record_rs.status), record_rs.message)
+        _require_single_record_status(rs, add_record.record_uid, 'add')
         record.revision = rs.revision
         if record.linked_keys:
             for file_uid in record.linked_keys:
@@ -290,11 +327,7 @@ def update_record(params, record, skip_extra=False):
             'update_records': [record_object]
         }
         rs = api.communicate(params, rq)
-        status = next((x for x in rs.get('update_records', []) if x.get('record_uid') == record.record_uid), None)
-        if status:
-            record_status = status.get('status', 'success')
-            if record_status != 'success':
-                raise KeeperApiError(record_status, status.get('message', ''))
+        _require_single_json_record_status(rs, record.record_uid, 'update')
 
         record.revision = rs.get('revision', record.revision)
         _sync_cached_record(params, record.record_uid, record.revision,
@@ -353,9 +386,7 @@ def update_record(params, record, skip_extra=False):
         rq.records.append(ru)
 
         rs = api.communicate_rest(params, rq, 'vault/records_update', rs_type=record_pb2.RecordsModifyResponse)
-        rs_status = next((x for x in rs.records if record_uid_bytes == x.record_uid), None)
-        if rs_status and rs_status.status != record_pb2.RS_SUCCESS:
-            raise KeeperApiError(record_pb2.RecordModifyResult.keys()[rs_status.status], rs_status.message)
+        _require_single_record_status(rs, record_uid_bytes, 'update')
         record.revision = rs.revision
         _sync_cached_record(params, record.record_uid, rs.revision,
                             ru.client_modified_time, ru.data, json_data)

@@ -707,7 +707,16 @@ class TestRecord(TestCase):
         self.assertIsInstance(rec, vault.PasswordRecord)
         self.assertGreater(len(rec.attachments), 0)
 
-        KeeperApiHelper.communicate_expect(['record_update'])
+        def record_update_command(rq):
+            self.assertEqual(rq['command'], 'record_update')
+            return {
+                'revision': rq['update_records'][0]['revision'] + 1,
+                'update_records': [
+                    {'record_uid': rec.record_uid, 'status': 'success'}
+                ]
+            }
+
+        KeeperApiHelper.communicate_expect([record_update_command])
         cmd = record_edit.RecordDeleteAttachmentCommand()
         cmd.execute(params, name=[rec.attachments[0].id], record=rec.title)
         self.assertTrue(KeeperApiHelper.is_expect_empty())

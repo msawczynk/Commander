@@ -28,10 +28,10 @@ import requests
 
 from . import record_edit, base, record_totp, record_file_report
 from .base import Command, GroupCommand, RecordMixin, FolderMixin, fields_to_titles
-from .. import api, display, crypto, utils, vault, vault_extensions, subfolder, record_types
+from .. import api, display, crypto, utils, vault, vault_extensions, subfolder, record_types, record_management
 from ..breachwatch import BreachWatch
 from ..display import bcolors
-from ..error import CommandError
+from ..error import CommandError, KeeperApiError
 from ..params import KeeperParams
 from ..proto import record_pb2, folder_pb2, enterprise_pb2
 from ..record import get_totp_code
@@ -2998,11 +2998,13 @@ class RecordHistoryCommand(Command, RecordMixin):
                         params, rq, 'vault/records_revert',
                         rs_type=record_pb2.RecordsModifyResponse)
 
-                    ros = next((x for x in rs.records if x.record_uid == r_uid), None)
-                    if ros and ros.status != record_pb2.RS_SUCCESS:
+                    try:
+                        record_management._require_single_record_status(rs, r_uid, 'restore')
+                    except KeeperApiError as kae:
+                        detail = kae.message or kae.result_code
                         raise CommandError(
                             'history',
-                            f'Failed to restore record \"{record.record_uid}\": {ros.message}')
+                            f'Failed to restore record \"{record.record_uid}\": {detail}') from kae
 
                 del params.record_history[record.record_uid]
                 params.queue_audit_event('revision_restored', record_uid=record_uid)

@@ -38,7 +38,7 @@ from .nested_share_folder.helpers import (
 from ..nested_share_folder.removal_api import (
     resolve_nested_share_folder_uid, resolve_nested_share_record_uid,
     RecordIdentifierAmbiguousError, _is_current_account_record_owner)
-from .. import api, utils, crypto, vault, rest_api
+from .. import api, utils, crypto, vault, rest_api, record_management
 from ..params import KeeperParams
 from ..display import bcolors
 from ..proto import APIRequest_pb2, record_pb2, enterprise_pb2, folder_pb2
@@ -2626,9 +2626,7 @@ class KSMCommand(Command):
             rs = api.communicate_rest(params, rq, 'vault/records_update',
                                       rs_type=record_pb2.RecordsModifyResponse)
             record_uid_bytes = utils.base64_url_decode(app_uid)
-            rs_status = next((x for x in rs.records if record_uid_bytes == x.record_uid), None)
-            if rs_status and rs_status.status != record_pb2.RS_SUCCESS:
-                raise KeeperApiError(record_pb2.RecordModifyResult.keys()[rs_status.status], rs_status.message)
+            record_management._require_single_record_status(rs, record_uid_bytes, 'update')
 
             params.sync_data = True
             if format_type == 'json':
