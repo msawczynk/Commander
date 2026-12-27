@@ -251,6 +251,48 @@ def _results_confirm_all(results, expected_uids, uid_key):
     return actual == expected and all(r.get('status') == 'REMOVE_STATUS_SUCCESS' for r in results)
 
 
+def _record_results_confirm_all(results, expected_targets):
+    """Return True only when every expected (record_uid, folder_uid) matches REMOVE_STATUS_SUCCESS.
+
+    When a response row omits ``folder_uid``, fail closed if that ``record_uid``
+    targets multiple folders in the request; otherwise allow the omission so
+    unambiguous single-item/unique-record responses keep working.
+    """
+    if not results or len(results) != len(expected_targets):
+        return False
+    if not all(r.get('status') == 'REMOVE_STATUS_SUCCESS' for r in results):
+        return False
+
+    expected = Counter((ruid, fuid or '') for ruid, fuid in expected_targets)
+    actual = Counter((r.get('record_uid'), r.get('folder_uid') or '') for r in results)
+    if actual == expected:
+        return True
+
+    expected_folders_by_record = {}
+    for ruid, fuid in expected_targets:
+        expected_folders_by_record.setdefault(ruid, set()).add(fuid or '')
+
+    remaining = Counter(expected)
+    unattributed = Counter()
+    for r in results:
+        ruid = r.get('record_uid')
+        fuid = r.get('folder_uid') or ''
+        if fuid:
+            if remaining[(ruid, fuid)] <= 0:
+                return False
+            remaining[(ruid, fuid)] -= 1
+        else:
+            if len(expected_folders_by_record.get(ruid, ())) > 1:
+                return False
+            unattributed[ruid] += 1
+
+    remaining_records = Counter()
+    for (ruid, _fuid), count in remaining.items():
+        if count:
+            remaining_records[ruid] += count
+    return unattributed == remaining_records
+
+
 def remove_record_v3(params, removals, dry_run=False):
     if not removals:
         raise ValueError("At least one record required")
@@ -260,7 +302,7 @@ def remove_record_v3(params, removals, dry_run=False):
 
     preview_rq = remove_pb2.RemoveRecordRequest()
     preview_rq.action = remove_pb2.REMOVE_ACTION_PREVIEW
-    expected_record_uids = []
+    expected_targets = []
     for item in removals:
         op = item.get('operation_type', 'owner-trash')
         if op not in _RECORD_OP_MAP:
@@ -279,7 +321,7 @@ def remove_record_v3(params, removals, dry_run=False):
         rr.folder_uid = utils.base64_url_decode(fuid) if fuid else b''
         rr.operation_type = _RECORD_OP_MAP[op]
         preview_rq.records.append(rr)
-        expected_record_uids.append(record_uid)
+        expected_targets.append((record_uid, fuid or ''))
 
     preview_rs = api.communicate_rest(params, preview_rq,
                                       'vault/folders/v3/remove_record',
@@ -292,7 +334,7 @@ def remove_record_v3(params, removals, dry_run=False):
         return {'preview_results': preview_results, 'confirmed': False,
                 'confirmation_token_expires_at': token_expires}
 
-    if not _results_confirm_all(preview_results, expected_record_uids, 'record_uid'):
+    if not _record_results_confirm_all(preview_results, expected_targets):
         return {'preview_results': preview_results, 'confirmed': False,
                 'confirmation_token_expires_at': token_expires}
 
@@ -304,7 +346,7 @@ def remove_record_v3(params, removals, dry_run=False):
                                       'vault/folders/v3/remove_record',
                                       rs_type=remove_pb2.RemoveResponse)
     confirm_results = _build_preview_results(confirm_rs) if confirm_rs is not None else []
-    confirmed = _results_confirm_all(confirm_results, expected_record_uids, 'record_uid')
+    confirmed = _record_results_confirm_all(confirm_results, expected_targets)
     return {'preview_results': preview_results, 'confirm_results': confirm_results,
             'confirmed': confirmed, 'confirmation_token_expires_at': token_expires}
 

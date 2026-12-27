@@ -25,9 +25,16 @@ def _make_remove_response(items=(), token=b''):
     rs = remove_pb2.RemoveResponse()
     if token:
         rs.confirmation_token = token
-    for uid_str, status in items:
+    for item in items:
+        if len(item) == 3:
+            uid_str, status, folder_uid_str = item
+        else:
+            uid_str, status = item
+            folder_uid_str = ''
         r = rs.results.add()
         r.item_uid = utils.base64_url_decode(uid_str)
+        if folder_uid_str:
+            r.folder_uid = utils.base64_url_decode(folder_uid_str)
         r.status = status
     return rs
 
@@ -119,6 +126,154 @@ class TestRemoveRecordV3Hardening(TestCase):
             }])
         self.assertFalse(res['confirmed'])
         self.assertEqual(mock_comm.call_count, 1)
+
+    def test_batch_same_record_duplicate_folder_confirm_fails_closed(self):
+        ruid = utils.generate_uid()
+        f1 = utils.generate_uid()
+        f2 = utils.generate_uid()
+        params = _make_params(nsf_folder_records={f1: {ruid}, f2: {ruid}})
+        preview_rs = _make_remove_response([
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f1),
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f2),
+        ], token=b'tok')
+        confirm_rs = _make_remove_response([
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f1),
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f1),
+        ])
+        with mock.patch('keepercommander.nested_share_folder.removal_api.api.communicate_rest',
+                        side_effect=[preview_rs, confirm_rs]) as mock_comm:
+            res = removal_api.remove_record_v3(params, [
+                {'record_uid': ruid, 'folder_uid': f1, 'operation_type': 'unlink'},
+                {'record_uid': ruid, 'folder_uid': f2, 'operation_type': 'unlink'},
+            ])
+        self.assertFalse(res['confirmed'])
+        self.assertEqual(mock_comm.call_count, 2)
+
+    def test_batch_same_record_duplicate_folder_preview_skips_confirm(self):
+        ruid = utils.generate_uid()
+        f1 = utils.generate_uid()
+        f2 = utils.generate_uid()
+        params = _make_params(nsf_folder_records={f1: {ruid}, f2: {ruid}})
+        preview_rs = _make_remove_response([
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f1),
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f1),
+        ], token=b'tok')
+        with mock.patch('keepercommander.nested_share_folder.removal_api.api.communicate_rest',
+                        return_value=preview_rs) as mock_comm:
+            res = removal_api.remove_record_v3(params, [
+                {'record_uid': ruid, 'folder_uid': f1, 'operation_type': 'unlink'},
+                {'record_uid': ruid, 'folder_uid': f2, 'operation_type': 'unlink'},
+            ])
+        self.assertFalse(res['confirmed'])
+        self.assertEqual(mock_comm.call_count, 1)
+
+    def test_batch_same_record_omitted_folder_uid_fails_closed(self):
+        ruid = utils.generate_uid()
+        f1 = utils.generate_uid()
+        f2 = utils.generate_uid()
+        params = _make_params(nsf_folder_records={f1: {ruid}, f2: {ruid}})
+        preview_rs = _make_remove_response([
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f1),
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f2),
+        ], token=b'tok')
+        confirm_rs = _make_remove_response([
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, ''),
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, ''),
+        ])
+        with mock.patch('keepercommander.nested_share_folder.removal_api.api.communicate_rest',
+                        side_effect=[preview_rs, confirm_rs]):
+            res = removal_api.remove_record_v3(params, [
+                {'record_uid': ruid, 'folder_uid': f1, 'operation_type': 'unlink'},
+                {'record_uid': ruid, 'folder_uid': f2, 'operation_type': 'unlink'},
+            ])
+        self.assertFalse(res['confirmed'])
+
+    def test_batch_same_record_partial_omitted_folder_uid_fails_closed(self):
+        ruid = utils.generate_uid()
+        f1 = utils.generate_uid()
+        f2 = utils.generate_uid()
+        params = _make_params(nsf_folder_records={f1: {ruid}, f2: {ruid}})
+        preview_rs = _make_remove_response([
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f1),
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f2),
+        ], token=b'tok')
+        confirm_rs = _make_remove_response([
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f1),
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, ''),
+        ])
+        with mock.patch('keepercommander.nested_share_folder.removal_api.api.communicate_rest',
+                        side_effect=[preview_rs, confirm_rs]):
+            res = removal_api.remove_record_v3(params, [
+                {'record_uid': ruid, 'folder_uid': f1, 'operation_type': 'unlink'},
+                {'record_uid': ruid, 'folder_uid': f2, 'operation_type': 'unlink'},
+            ])
+        self.assertFalse(res['confirmed'])
+
+    def test_batch_same_record_matching_folders_confirmed_true(self):
+        ruid = utils.generate_uid()
+        f1 = utils.generate_uid()
+        f2 = utils.generate_uid()
+        params = _make_params(nsf_folder_records={f1: {ruid}, f2: {ruid}})
+        preview_rs = _make_remove_response([
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f1),
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f2),
+        ], token=b'tok')
+        confirm_rs = _make_remove_response([
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f2),
+            (ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f1),
+        ])
+        with mock.patch('keepercommander.nested_share_folder.removal_api.api.communicate_rest',
+                        side_effect=[preview_rs, confirm_rs]):
+            res = removal_api.remove_record_v3(params, [
+                {'record_uid': ruid, 'folder_uid': f1, 'operation_type': 'unlink'},
+                {'record_uid': ruid, 'folder_uid': f2, 'operation_type': 'unlink'},
+            ])
+        self.assertTrue(res['confirmed'])
+
+    def test_single_nested_record_omitted_folder_uid_preserved(self):
+        ruid = utils.generate_uid()
+        f1 = utils.generate_uid()
+        params = _make_params(nsf_folder_records={f1: {ruid}})
+        preview_rs = _make_remove_response([(ruid, remove_pb2.REMOVE_STATUS_SUCCESS)], token=b'tok')
+        confirm_rs = _make_remove_response([(ruid, remove_pb2.REMOVE_STATUS_SUCCESS)])
+        with mock.patch('keepercommander.nested_share_folder.removal_api.api.communicate_rest',
+                        side_effect=[preview_rs, confirm_rs]):
+            res = removal_api.remove_record_v3(params, [
+                {'record_uid': ruid, 'folder_uid': f1, 'operation_type': 'owner-trash'},
+            ])
+        self.assertTrue(res['confirmed'])
+
+    def test_single_nested_record_mismatched_folder_uid_fails_closed(self):
+        ruid = utils.generate_uid()
+        f1 = utils.generate_uid()
+        f2 = utils.generate_uid()
+        params = _make_params(nsf_folder_records={f1: {ruid}})
+        preview_rs = _make_remove_response([(ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f1)], token=b'tok')
+        confirm_rs = _make_remove_response([(ruid, remove_pb2.REMOVE_STATUS_SUCCESS, f2)])
+        with mock.patch('keepercommander.nested_share_folder.removal_api.api.communicate_rest',
+                        side_effect=[preview_rs, confirm_rs]):
+            res = removal_api.remove_record_v3(params, [
+                {'record_uid': ruid, 'folder_uid': f1, 'operation_type': 'unlink'},
+            ])
+        self.assertFalse(res['confirmed'])
+
+    def test_record_results_confirm_all_none_folder_uid_handling(self):
+        ruid = utils.generate_uid()
+        f1 = utils.generate_uid()
+        f2 = utils.generate_uid()
+        # Repeated record across multiple folders with folder_uid=None fails closed.
+        self.assertFalse(removal_api._record_results_confirm_all(
+            [
+                {'record_uid': ruid, 'folder_uid': f1, 'status': 'REMOVE_STATUS_SUCCESS'},
+                {'record_uid': ruid, 'folder_uid': None, 'status': 'REMOVE_STATUS_SUCCESS'},
+            ],
+            [(ruid, f1), (ruid, f2)],
+        ))
+        # Single-item with folder_uid=None stays allowed when record_uid is unambiguous.
+        self.assertTrue(removal_api._record_results_confirm_all(
+            [{'record_uid': ruid, 'folder_uid': None, 'status': 'REMOVE_STATUS_SUCCESS'}],
+            [(ruid, f1)],
+        ))
 
 
 class TestRemoveFolderV3Hardening(TestCase):
