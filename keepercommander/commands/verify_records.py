@@ -118,6 +118,7 @@ class VerifySharedFoldersCommand(Command):
         answer = user_choice('Do you want to proceed?', 'yn', 'n')
         if answer.lower() == 'y':
             sf_v3_keys.sort(key=lambda x: x[0])
+            v3_results = []
             while sf_v3_keys:
                 chunk = sf_v3_keys[:999]
                 sf_v3_keys = sf_v3_keys[999:]
@@ -164,9 +165,37 @@ class VerifySharedFoldersCommand(Command):
                 if record_convert:
                     rq.records.append(record_convert)
 
-                rs = api.communicate_rest(params, rq, 'vault/records_convert3', rs_type=record_pb2.RecordsModifyResponse)
-                if rs:
-                    pass
+                if rq.records:
+                    expected_uids = sorted({utils.base64_url_encode(x.record_uid) for x in rq.records})
+                    rs = api.communicate_rest(params, rq, 'vault/records_convert3', rs_type=record_pb2.RecordsModifyResponse)
+                    if rs is None:
+                        for ruid in expected_uids:
+                            v3_results.append([ruid, 'no_response', 'No response from server'])
+                    else:
+                        rs_by_uid = {}
+                        duplicate_uids = set()
+                        for r in rs.records:
+                            ruid = utils.base64_url_encode(r.record_uid)
+                            if ruid in rs_by_uid:
+                                duplicate_uids.add(ruid)
+                            rs_by_uid[ruid] = r
+                        for ruid in expected_uids:
+                            if ruid in duplicate_uids:
+                                v3_results.append([ruid, 'invalid_response', 'Duplicate status entry'])
+                            elif ruid not in rs_by_uid:
+                                v3_results.append([ruid, 'missing_status', 'Record absent from server response'])
+                            else:
+                                rec_rs = rs_by_uid[ruid]
+                                if rec_rs.status != record_pb2.RS_SUCCESS:
+                                    try:
+                                        status_name = record_pb2.RecordModifyResult.Name(rec_rs.status)
+                                    except ValueError:
+                                        status_name = str(rec_rs.status)
+                                    v3_results.append([ruid, status_name, rec_rs.message])
+
+            if v3_results:
+                headers = ['Record UID', 'Error code', 'Message']
+                dump_report_data(v3_results, headers=headers, title='V3 Record key errors')
 
             if sf_v2_keys:
                 sf_v2_keys.sort(key=lambda x: x[1])

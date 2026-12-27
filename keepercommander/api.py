@@ -1075,24 +1075,43 @@ def get_pb2_record_update(params, rec, **kwargs):
 
 def get_record_v3_response(params, rq, endpoint, record_rq_by_uid, silent=True):
     # type: (KeeperParams, Any, str, dict[str, dict], bool) -> Optional[bool]
+    if not record_rq_by_uid:
+        logging.error('Error: No records supplied for %s', endpoint)
+        return False
+
     rs = communicate_rest(params, rq, endpoint)
     records_modify_rs = record_pb2.RecordsModifyResponse()
     records_modify_rs.ParseFromString(rs)
 
+    if not records_modify_rs.records:
+        logging.error('Error: Empty response status list for %s', endpoint)
+        return False
+
+    success_code = record_pb2.RecordModifyResult.DESCRIPTOR.values_by_name['RS_SUCCESS'].number
+    status_by_number = record_pb2.RecordModifyResult.DESCRIPTOR.values_by_number
+    seen_uids = set()
+    pending_revisions = {}
+
     for r in records_modify_rs.records:
         ruid = loginv3.CommonHelperMethods.bytes_to_url_safe_str(r.record_uid)
+        if ruid not in record_rq_by_uid:
+            logging.error('Error: Unexpected record UID %s in %s response', ruid, endpoint)
+            return False
+        if ruid in seen_uids:
+            logging.error('Error: Duplicate status entry for record_uid=%s in %s response', ruid, endpoint)
+            return False
+        seen_uids.add(ruid)
+
         record_rq = record_rq_by_uid[ruid]
-        success = (r.status == record_pb2.RecordModifyResult.DESCRIPTOR.values_by_name['RS_SUCCESS'].number)
-        status = record_pb2.RecordModifyResult.DESCRIPTOR.values_by_number[r.status].name
+        success = (r.status == success_code)
+        status_desc = status_by_number.get(r.status)
+        status = status_desc.name if status_desc is not None else str(r.status)
 
         if not success:
             logging.error(bcolors.FAIL + 'Error: Record update failed with status - %s' + bcolors.ENDC, status)
             return False
 
-        new_revision = 0
-        if success:
-            new_revision = records_modify_rs.revision
-
+        new_revision = records_modify_rs.revision
         if new_revision == 0:
             logging.error('Error: Revision not updated')
             return False
@@ -1101,12 +1120,20 @@ def get_record_v3_response(params, rq, endpoint, record_rq_by_uid, silent=True):
             logging.error('Error: Revision did not change')
             return False
 
+        pending_revisions[ruid] = new_revision
+
+    missing_uids = set(record_rq_by_uid.keys()) - seen_uids
+    if missing_uids:
+        logging.error('Error: Missing response status for %d record(s) in %s', len(missing_uids), endpoint)
+        return False
+
+    for ruid, new_revision in pending_revisions.items():
+        record_rq = record_rq_by_uid[ruid]
         if not silent:
             logging.info(
                 'Update record successful for record_uid=%s, revision=%d, new_revision=%s',
                 ruid, record_rq['revision'], new_revision
             )
-
         record_rq['revision'] = new_revision
 
     params.sync_data = True
@@ -1308,28 +1335,40 @@ def add_record_v3(params, record, **kwargs):   # type: (KeeperParams, dict, ...)
     records_modify_rs = record_pb2.RecordsModifyResponse()
     records_modify_rs.ParseFromString(rs)
 
-    for r in records_modify_rs.records:
-        ruid = loginv3.CommonHelperMethods.bytes_to_url_safe_str(r.record_uid)
-        success = (r.status == record_pb2.RecordModifyResult.DESCRIPTOR.values_by_name['RS_SUCCESS'].number)
-        status = record_pb2.RecordModifyResult.DESCRIPTOR.values_by_number[r.status].name
+    if len(records_modify_rs.records) != 1:
+        logging.error(
+            'Error: Unexpected response status count (%d) for record_uid=%s add',
+            len(records_modify_rs.records), record_rq['record_uid']
+        )
+        return False
 
-        if not success:
-            logging.error(bcolors.FAIL + 'Error: Record add failed with status - %s' + bcolors.ENDC, status)
-            return False
+    r = records_modify_rs.records[0]
+    ruid = loginv3.CommonHelperMethods.bytes_to_url_safe_str(r.record_uid)
+    success_code = record_pb2.RecordModifyResult.DESCRIPTOR.values_by_name['RS_SUCCESS'].number
+    status_desc = record_pb2.RecordModifyResult.DESCRIPTOR.values_by_number.get(r.status)
+    status = status_desc.name if status_desc is not None else str(r.status)
+    success = (r.status == success_code)
 
-        new_revision = 0
-        if success and ruid == record['record_uid']:
-            new_revision = records_modify_rs.revision
+    if not success:
+        logging.error(bcolors.FAIL + 'Error: Record add failed with status - %s' + bcolors.ENDC, status)
+        return False
 
-        if new_revision == 0:
-            logging.error('Error: Revision not updated')
-            return False
+    if ruid != record['record_uid']:
+        logging.error(
+            'Error: Response record_uid mismatch (%s != %s) on add',
+            ruid, record['record_uid']
+        )
+        return False
 
-        if not kwargs.get('silent'):
-            logging.debug('Add record successful for record_uid=%s, revision=%d', record_rq['record_uid'], new_revision)
+    new_revision = records_modify_rs.revision
+    if new_revision == 0:
+        logging.error('Error: Revision not updated')
+        return False
 
-        record_rq['revision'] = new_revision
+    if not kwargs.get('silent'):
+        logging.debug('Add record successful for record_uid=%s, revision=%d', record_rq['record_uid'], new_revision)
 
+    record_rq['revision'] = new_revision
     return True
 
 
