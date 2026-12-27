@@ -602,9 +602,9 @@ def parse_folder_access_result(response, folder_uid, user_uid, default_message):
     return {
         'folder_uid': folder_uid,
         'user_uid': user_uid,
-        'status': 'SUCCESS',
-        'message': default_message,
-        'success': True,
+        'status': 'NO_RESULTS',
+        'message': 'No results returned from server',
+        'success': False,
     }
 
 

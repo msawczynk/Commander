@@ -636,6 +636,11 @@ def _build_share_permissions(params, record_uid, recipient_email, access_role_ty
     return perm
 
 
+def _all_results_succeeded(results):
+    """Return True only when results is non-empty and every entry succeeded."""
+    return bool(results) and all(r['success'] for r in results)
+
+
 def _send_revoke_share_request(params, record_uid, recipient_email):
     perm = _build_revoke_permission(params, record_uid, recipient_email)
     rq = record_sharing_pb2.Request()
@@ -643,7 +648,7 @@ def _send_revoke_share_request(params, record_uid, recipient_email):
     rs = api.communicate_rest(params, rq, 'vault/records/v3/share',
                               rs_type=record_sharing_pb2.Response)
     results = [parse_sharing_status(s) for s in rs.revokedSharingStatus]
-    return {'results': results, 'success': all(r['success'] for r in results)}
+    return {'results': results, 'success': _all_results_succeeded(results)}
 
 
 def _send_create_share_request(params, record_uid, recipient_email, access_role_type,
@@ -658,7 +663,7 @@ def _send_create_share_request(params, record_uid, recipient_email, access_role_
     rs = api.communicate_rest(params, rq, 'vault/records/v3/share',
                               rs_type=record_sharing_pb2.Response)
     results = [parse_sharing_status(s) for s in rs.createdSharingStatus]
-    return {'results': results, 'success': all(r['success'] for r in results)}
+    return {'results': results, 'success': _all_results_succeeded(results)}
 
 
 def share_record_v3(params, record_uid, recipient_email, access_role_type,
@@ -672,7 +677,7 @@ def share_record_v3(params, record_uid, recipient_email, access_role_type,
     rs = api.communicate_rest(params, rq, 'vault/records/v3/share',
                               rs_type=record_sharing_pb2.Response)
     results = [parse_sharing_status(s) for s in rs.createdSharingStatus]
-    return {'results': results, 'success': all(r['success'] for r in results)}
+    return {'results': results, 'success': _all_results_succeeded(results)}
 
 
 def _application_record_role(is_editable):
@@ -720,7 +725,7 @@ def share_record_to_application_v3(params, record_uid, app_uid, app_key,
     rs = api.communicate_rest(params, rq, 'vault/records/v3/share',
                               rs_type=record_sharing_pb2.Response)
     results = [parse_sharing_status(s) for s in rs.createdSharingStatus]
-    return {'results': results, 'success': all(r['success'] for r in results)}
+    return {'results': results, 'success': _all_results_succeeded(results)}
 
 
 def update_record_share_to_application_v3(params, record_uid, app_uid, app_key,
@@ -733,7 +738,7 @@ def update_record_share_to_application_v3(params, record_uid, app_uid, app_key,
     rs = api.communicate_rest(params, rq, 'vault/records/v3/share',
                               rs_type=record_sharing_pb2.Response)
     results = [parse_sharing_status(s) for s in rs.updatedSharingStatus]
-    return {'results': results, 'success': all(r['success'] for r in results)}
+    return {'results': results, 'success': _all_results_succeeded(results)}
 
 
 def unshare_record_from_application_v3(params, record_uid, app_uid):
@@ -745,7 +750,7 @@ def unshare_record_from_application_v3(params, record_uid, app_uid):
     rs = api.communicate_rest(params, rq, 'vault/records/v3/share',
                               rs_type=record_sharing_pb2.Response)
     results = [parse_sharing_status(s) for s in rs.revokedSharingStatus]
-    return {'results': results, 'success': all(r['success'] for r in results)}
+    return {'results': results, 'success': _all_results_succeeded(results)}
 
 
 def update_record_share_v3(params, record_uid, recipient_email,
@@ -795,7 +800,7 @@ def update_record_share_v3(params, record_uid, recipient_email,
     rs = api.communicate_rest(params, rq, 'vault/records/v3/share',
                               rs_type=record_sharing_pb2.Response)
     results = [parse_sharing_status(s) for s in rs.updatedSharingStatus]
-    return {'results': results, 'success': all(r['success'] for r in results)}
+    return {'results': results, 'success': _all_results_succeeded(results)}
 
 def unshare_record_v3(params, record_uid, recipient_email, skip_sync=False):
     if not skip_sync:
@@ -898,7 +903,7 @@ def _send_deny_inherited_request(params, record_uid, recipient_email, access_rol
     rs = api.communicate_rest(params, rq, 'vault/records/v3/share',
                               rs_type=record_sharing_pb2.Response)
     results = [parse_sharing_status(s) for s in rs.createdSharingStatus]
-    return {'results': results, 'success': all(r['success'] for r in results)}
+    return {'results': results, 'success': _all_results_succeeded(results)}
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -997,14 +1002,12 @@ def batch_update_record_shares_v3(params, updates, expiration_timestamp=None, ch
             try:
                 response = _communicate_share(params, rq)
                 statuses = [parse_sharing_status(x) for x in response.revokedSharingStatus]
-                if statuses:
-                    revoked = {s['record_uid'] for s in statuses if s['success']}
-                else:
-                    revoked = {share_update['record_uid'] for share_update in built}
+                revoked = {s['record_uid'] for s in statuses if s['success']}
+                fail_msg = 'Revoke failed' if statuses else 'No revoke status returned'
                 for share_update in built:
                     if share_update['record_uid'] not in revoked:
                         outcomes.append((share_update, {'success': False,
-                                              'message': 'Revoke failed'}))
+                                              'message': fail_msg}))
             except Exception as exc:
                 for share_update in built:
                     outcomes.append((share_update, {'success': False, 'message': str(exc)}))
@@ -1328,7 +1331,7 @@ def transfer_record_ownership_v3(params, record_uid, new_owner_email):
         'success': 'success' in s.status.lower(),
     } for s in rs.transferRecordStatus]
     params.sync_data = True
-    return {'results': results, 'success': all(r['success'] for r in results)}
+    return {'results': results, 'success': _all_results_succeeded(results)}
 
 
 def transfer_records_ownership_batch_v3(params, transfers):
@@ -1354,5 +1357,5 @@ def transfer_records_ownership_batch_v3(params, transfers):
     } for s in rs.transferRecordStatus]
     params.sync_data = True
     ok = sum(1 for r in results if r['success'])
-    return {'results': results, 'success': all(r['success'] for r in results),
+    return {'results': results, 'success': _all_results_succeeded(results),
             'total': len(results), 'successful': ok, 'failed': len(results) - ok}

@@ -83,7 +83,7 @@ def _parse_folder_record_response(response, folder_uid, record_uid, success_msg)
         }
     return {
         'folder_uid': folder_uid, 'record_uid': record_uid,
-        'status': 'SUCCESS', 'message': success_msg, 'success': True,
+        'status': 'NO_RESULTS', 'message': 'No results returned from server', 'success': False,
     }
 
 
@@ -142,11 +142,13 @@ def move_record_v3(params, record_uid, from_folder_uid=None, to_folder_uid=None)
         try:
             rm_meta = _build_removal_metadata(record_uid)
             rs = folder_record_update_v3(params, from_folder_uid, remove_records=[rm_meta])
-            if rs.folderRecordUpdateResult:
-                r = rs.folderRecordUpdateResult[0]
-                if r.status != folder_pb2.SUCCESS:
-                    return _move_failure(record_uid, from_folder_uid, to_folder_uid,
-                                         f"Remove failed: {r.message}")
+            if not rs.folderRecordUpdateResult:
+                return _move_failure(record_uid, from_folder_uid, to_folder_uid,
+                                     'Remove failed: no results returned from server')
+            r = rs.folderRecordUpdateResult[0]
+            if r.status != folder_pb2.SUCCESS:
+                return _move_failure(record_uid, from_folder_uid, to_folder_uid,
+                                     f"Remove failed: {r.message}")
         except Exception as e:
             return _move_failure(record_uid, from_folder_uid, to_folder_uid,
                                  f"Remove error: {e}")
@@ -173,11 +175,13 @@ def move_record_v3(params, record_uid, from_folder_uid=None, to_folder_uid=None)
 
     try:
         rs = folder_record_update_v3(params, target_uid, add_records=[add_meta])
-        if rs.folderRecordUpdateResult:
-            r = rs.folderRecordUpdateResult[0]
-            if r.status != folder_pb2.SUCCESS:
-                return _move_failure(record_uid, from_folder_uid, to_folder_uid,
-                                     f"Add failed: {normalize_nsf_user_message(r.message)}")
+        if not rs.folderRecordUpdateResult:
+            return _move_failure(record_uid, from_folder_uid, to_folder_uid,
+                                 'Add failed: no results returned from server')
+        r = rs.folderRecordUpdateResult[0]
+        if r.status != folder_pb2.SUCCESS:
+            return _move_failure(record_uid, from_folder_uid, to_folder_uid,
+                                 f"Add failed: {normalize_nsf_user_message(r.message)}")
     except Exception as e:
         return _move_failure(record_uid, from_folder_uid, to_folder_uid,
                              f"Add error: {e}")
@@ -233,8 +237,8 @@ def manage_folder_records_batch_v3(params, folder_uid, records_to_add=None,
         add_records=adds or None, remove_records=removes or None)
 
     results = [{'operation': op, 'folder_uid': folder_uid, 'record_uid': ruid,
-                'status': 'SUCCESS', 'message': f'{op.capitalize()} completed',
-                'success': True} for op, ruid in tracking]
+                'status': 'NO_RESULTS', 'message': 'No result returned from server',
+                'success': False} for op, ruid in tracking]
 
     if rs.folderRecordUpdateResult:
         for r in rs.folderRecordUpdateResult:

@@ -5,6 +5,7 @@ The preview → confirm two-step is shared via ``_execute_removal``.
 """
 
 import logging
+from collections import Counter
 from typing import Optional, List, Dict, Any
 
 from .. import utils, api
@@ -241,6 +242,15 @@ def resolve_nested_share_folder_uid(params, identifier):
 # Record removal
 # ══════════════════════════════════════════════════════════════════════════
 
+def _results_confirm_all(results, expected_uids, uid_key):
+    """Return True only when every expected UID has a matching REMOVE_STATUS_SUCCESS."""
+    if not results:
+        return False
+    expected = Counter(expected_uids)
+    actual = Counter(r.get(uid_key) for r in results)
+    return actual == expected and all(r.get('status') == 'REMOVE_STATUS_SUCCESS' for r in results)
+
+
 def remove_record_v3(params, removals, dry_run=False):
     if not removals:
         raise ValueError("At least one record required")
@@ -250,16 +260,26 @@ def remove_record_v3(params, removals, dry_run=False):
 
     preview_rq = remove_pb2.RemoveRecordRequest()
     preview_rq.action = remove_pb2.REMOVE_ACTION_PREVIEW
+    expected_record_uids = []
     for item in removals:
         op = item.get('operation_type', 'owner-trash')
         if op not in _RECORD_OP_MAP:
             raise ValueError(f"Invalid operation_type '{op}'. Use: {', '.join(_RECORD_OP_MAP)}")
-        rr = remove_pb2.RecordRemoval()
-        rr.record_uid = utils.base64_url_decode(item['record_uid'])
+        record_uid = item['record_uid']
         fuid = item.get('folder_uid')
+        if not fuid:
+            if op in ('unlink', 'folder-trash'):
+                raise ValueError(f"folder_uid is required for operation_type '{op}'")
+            if find_nested_share_folders_for_record(params, record_uid):
+                raise ValueError(
+                    "folder_uid is required for owner-trash of a record stored in a nested share folder"
+                )
+        rr = remove_pb2.RecordRemoval()
+        rr.record_uid = utils.base64_url_decode(record_uid)
         rr.folder_uid = utils.base64_url_decode(fuid) if fuid else b''
         rr.operation_type = _RECORD_OP_MAP[op]
         preview_rq.records.append(rr)
+        expected_record_uids.append(record_uid)
 
     preview_rs = api.communicate_rest(params, preview_rq,
                                       'vault/folders/v3/remove_record',
@@ -272,15 +292,21 @@ def remove_record_v3(params, removals, dry_run=False):
         return {'preview_results': preview_results, 'confirmed': False,
                 'confirmation_token_expires_at': token_expires}
 
+    if not _results_confirm_all(preview_results, expected_record_uids, 'record_uid'):
+        return {'preview_results': preview_results, 'confirmed': False,
+                'confirmation_token_expires_at': token_expires}
+
     confirm_rq = remove_pb2.RemoveRecordRequest()
     confirm_rq.action = remove_pb2.REMOVE_ACTION_CONFIRM
     confirm_rq.confirmation_token = preview_rs.confirmation_token
     confirm_rq.records.extend(preview_rq.records)
-    api.communicate_rest(params, confirm_rq,
-                         'vault/folders/v3/remove_record',
-                         rs_type=remove_pb2.RemoveResponse)
-    return {'preview_results': preview_results, 'confirmed': True,
-            'confirmation_token_expires_at': token_expires}
+    confirm_rs = api.communicate_rest(params, confirm_rq,
+                                      'vault/folders/v3/remove_record',
+                                      rs_type=remove_pb2.RemoveResponse)
+    confirm_results = _build_preview_results(confirm_rs) if confirm_rs is not None else []
+    confirmed = _results_confirm_all(confirm_results, expected_record_uids, 'record_uid')
+    return {'preview_results': preview_results, 'confirm_results': confirm_results,
+            'confirmed': confirmed, 'confirmation_token_expires_at': token_expires}
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -296,14 +322,17 @@ def remove_folder_v3(params, removals, dry_run=False):
 
     preview_rq = remove_pb2.RemoveFolderRequest()
     preview_rq.action = remove_pb2.REMOVE_ACTION_PREVIEW
+    expected_folder_uids = []
     for item in removals:
         op = item.get('operation_type', 'folder-trash')
         if op not in _FOLDER_OP_MAP:
             raise ValueError(f"Invalid operation_type '{op}'. Use: {', '.join(_FOLDER_OP_MAP)}")
+        folder_uid = item['folder_uid']
         fr = remove_pb2.FolderRemoval()
-        fr.folder_uid = utils.base64_url_decode(item['folder_uid'])
+        fr.folder_uid = utils.base64_url_decode(folder_uid)
         fr.operation_type = _FOLDER_OP_MAP[op]
         preview_rq.folders.append(fr)
+        expected_folder_uids.append(folder_uid)
 
     preview_rs = api.communicate_rest(params, preview_rq,
                                       'vault/folders/v3/remove_folder',
@@ -323,12 +352,26 @@ def remove_folder_v3(params, removals, dry_run=False):
         return {'preview_results': preview_results, 'confirmed': False,
                 'confirmation_token_expires_at': token_expires}
 
+    if not _results_confirm_all(preview_results, expected_folder_uids, 'folder_uid'):
+        return {'preview_results': preview_results, 'confirmed': False,
+                'confirmation_token_expires_at': token_expires}
+
     confirm_rq = remove_pb2.RemoveFolderRequest()
     confirm_rq.action = remove_pb2.REMOVE_ACTION_CONFIRM
     confirm_rq.confirmation_token = preview_rs.confirmation_token
     confirm_rq.folders.extend(preview_rq.folders)
-    api.communicate_rest(params, confirm_rq,
-                         'vault/folders/v3/remove_folder',
-                         rs_type=remove_pb2.RemoveResponse)
-    return {'preview_results': preview_results, 'confirmed': True,
-            'confirmation_token_expires_at': token_expires}
+    confirm_rs = api.communicate_rest(params, confirm_rq,
+                                      'vault/folders/v3/remove_folder',
+                                      rs_type=remove_pb2.RemoveResponse)
+    confirm_results = []
+    if confirm_rs is not None:
+        for res in confirm_rs.results:
+            confirm_results.append({
+                'folder_uid': utils.base64_url_encode(res.item_uid),
+                'status': remove_pb2.RemoveStatus.Name(res.status),
+                'impact': _parse_impact(res),
+                'error':  _parse_error(res),
+            })
+    confirmed = _results_confirm_all(confirm_results, expected_folder_uids, 'folder_uid')
+    return {'preview_results': preview_results, 'confirm_results': confirm_results,
+            'confirmed': confirmed, 'confirmation_token_expires_at': token_expires}
